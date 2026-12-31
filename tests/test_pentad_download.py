@@ -236,6 +236,31 @@ class HelperTest(unittest.TestCase):
         self.assertEqual(items[0]["actions"][0]["run"][-3:], ["--notify", "--mode", "auto"])
         self.assertEqual(items[0]["actions"][1]["run"][-1], "audio")
 
+    def test_spotlight_returns_first_five_distinct_valid_links_without_clipboard(self):
+        paste = self.bin / "wl-paste"
+        paste.write_text("#!" + sys.executable + "\nimport os\nopen(os.environ['CALLS'], 'a').write('unexpected clipboard read\\n')\nraise SystemExit(1)\n")
+        paste.chmod(0o755)
+        text = " ".join(["https://[invalid", "ftp://example.invalid/x"] +
+                        [f"(https://example.invalid/{i}), https://example.invalid/{i}" for i in range(10)])
+        code, result = self.run_helper("spotlight", text)
+        items = result[0]
+        self.assertEqual(code, 0)
+        self.assertEqual([item["subtitle"] for item in items], [f"https://example.invalid/{i}" for i in range(5)])
+        self.assertTrue(all(item["title"].startswith("Download from ") for item in items))
+        self.assertEqual(self.calls.read_text(), "")
+
+    def test_spotlight_copied_links_fallback_is_bounded_and_stable(self):
+        paste = self.bin / "wl-paste"
+        lines = "\n".join(f"https://example.invalid/{i} https://example.invalid/{i}" for i in range(20))
+        paste.write_text("#!" + sys.executable + "\nimport os\nopen(os.environ['CALLS'], 'a').write('paste\\n')\nprint(" + repr(lines) + ")\n")
+        paste.chmod(0o755)
+        code, result = self.run_helper("spotlight", "no valid links https://[invalid")
+        items = result[0]
+        self.assertEqual(code, 0)
+        self.assertEqual([item["subtitle"] for item in items], [f"https://example.invalid/{i}" for i in range(5)])
+        self.assertTrue(all(item["title"].startswith("Download the copied link from ") for item in items))
+        self.assertEqual(self.calls.read_text(), "paste\n")
+
     def test_stopping_the_helper_stops_the_tool(self):
         process = subprocess.Popen([sys.executable, "-I", str(HELPER), "download", "https://youtube.com/slow",
                                     "--folder", str(self.out)], stdout=subprocess.PIPE, text=True, env=self.env)

@@ -12,6 +12,20 @@ test('links are found in any text, once, without trailing punctuation', () => {
   assert.deepEqual(Jobs.linksIn(null), []);
 });
 
+test('bounded consumers preserve ordered distinct links and do not leak the regex cursor', () => {
+  const text = ['https://example.invalid/a', 'https://example.invalid/a,', 'ftp://invalid',
+    '(https://example.invalid/b)', ...Array.from({ length: 25 }, (_, i) => `https://example.invalid/${i}`)].join(' ');
+  const all = Jobs.linksIn(text);
+  assert.equal(all.length, 27);
+  assert.deepEqual(Jobs.linksIn(text, 1), all.slice(0, 1));
+  assert.deepEqual(Jobs.linksIn(text, Jobs.MAX_LINKS), all.slice(0, Jobs.MAX_LINKS));
+  assert.deepEqual(Jobs.linksIn(text, 0), []);
+  assert.deepEqual(Jobs.linksIn(text), all);
+  const queued = Jobs.addJobs(Jobs.initialState, all.slice(0, 3), 'auto');
+  assert.deepEqual(Jobs.addJobs(queued, Jobs.linksIn(text, Jobs.MAX_LINKS), 'auto'), Jobs.addJobs(queued, all, 'auto'));
+  assert.deepEqual(Jobs.linksIn('https://example.invalid/another', 1), ['https://example.invalid/another']);
+});
+
 test('site names drop www and m', () => {
   assert.equal(Jobs.siteOf('https://www.instagram.com/reel/x'), 'instagram.com');
   assert.equal(Jobs.siteOf('https://m.youtube.com/watch'), 'youtube.com');

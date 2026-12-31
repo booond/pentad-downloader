@@ -33,7 +33,7 @@ Item {
         if (["", "replace", "append"].indexOf(choice) < 0) return false
         if (links.text.trim() && !choice) return false
         const incoming = items.map(item => item && (typeof item.value === "string" ? item.value : item.uri || "")).join("\n")
-        if (!Jobs.linksIn(incoming).length) return false
+        if (!Jobs.linksIn(incoming, 1).length) return false
         const next = choice === "append" && links.text.trim() ? links.text.trim() + "\n" + incoming : incoming
         if (next.length > 65536) return false
         links.text = next
@@ -57,7 +57,7 @@ Item {
 
     function start() {
         if (preview || !controller) return
-        if (!Jobs.linksIn(links.text).length && !paste()) {
+        if (!Jobs.linksIn(links.text, 1).length && !paste()) {
             message = t("Paste a link first.")
             return
         }
