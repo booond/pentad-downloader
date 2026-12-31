@@ -85,13 +85,19 @@ def is_link(text: str) -> bool:
 LINK_PATTERN = re.compile(r"https?://[^\s<>\"'`]+", re.IGNORECASE)
 
 
-def links_in(text: str) -> list[str]:
-    seen: list[str] = []
-    for match in LINK_PATTERN.findall(text or ""):
-        link = match.rstrip(".,;:!?)]}>")
-        if is_link(link) and link not in seen:
-            seen.append(link)
-    return seen
+def links_in(text: str, limit: int | None = None) -> list[str]:
+    links: list[str] = []
+    seen: set[str] = set()
+    if limit is not None and limit <= 0:
+        return links
+    for match in LINK_PATTERN.finditer(text or ""):
+        link = match.group().rstrip(".,;:!?)]}>")
+        if link not in seen and is_link(link):
+            links.append(link)
+            seen.add(link)
+            if limit is not None and len(links) >= limit:
+                break
+    return links
 
 
 def site_of(url: str) -> str:
@@ -509,11 +515,13 @@ def clipboard_text() -> str:
 
 
 def spotlight_items(text: str) -> list[dict]:
-    from_clipboard = not links_in(text)
-    links = links_in(text) or links_in(clipboard_text())[:5]
+    links = links_in(text, limit=5)
+    from_clipboard = not links
+    if from_clipboard:
+        links = links_in(clipboard_text(), limit=5)
     helper = os.path.abspath(__file__)
     items = []
-    for url in links[:5]:
+    for url in links:
         base = [sys.executable or "python3", "-I", helper, "download", url, "--notify"]
         items.append({
             "id": "download:" + url,
