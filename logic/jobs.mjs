@@ -4,6 +4,7 @@
 
 export const MAX_JOBS = 50;
 export const MAX_LINKS = 20;
+export const MAX_INPUT = 65536;
 
 export const initialState = Object.freeze({ jobs: [], nextId: 1 });
 
@@ -46,32 +47,48 @@ function folderOf(path) {
   return cut > 0 ? text.slice(0, cut) : text;
 }
 
-// Adds a job for every link, in front of finished ones; a link already queued or running is not added
-// twice. Old finished jobs fall off past MAX_JOBS.
-export function addJobs(state, links, mode) {
-  const jobs = state.jobs.slice();
-  let nextId = state.nextId;
-  const fresh = [];
-  for (let i = 0; i < links.length && i < MAX_LINKS; i++) {
-    const url = links[i];
-    if (jobs.some(job => job.url === url && job.mode === (mode || 'auto') && (job.status === 'queued' || job.status === 'running'))) continue;
-    fresh.push({
-      id: 'job-' + nextId++, url, mode: mode === 'audio' ? 'audio' : 'auto', site: siteOf(url), status: 'queued',
-      engine: '', title: '', percent: null, downloaded: null, total: null, speed: null, eta: null,
-      cookies: '', files: [], folder: '', reason: '', message: '',
-    });
+const activeJob = job => job.status === 'queued' || job.status === 'running';
+export function remainingSlots(state) {
+  return Math.max(0, MAX_JOBS - state.jobs.filter(activeJob).length);
+}
+
+// New links are admitted as one batch. Never evict queued/running work; when
+// capacity is insufficient, the caller keeps the whole input for a later try.
+export function planAddition(state, links, mode) {
+  const selectedMode = mode === 'audio' ? 'audio' : 'auto';
+  if (links.length > MAX_LINKS) return { state, added: 0, reason: 'too-many' };
+  const existing = new Set(state.jobs.filter(job => activeJob(job) && job.mode === selectedMode).map(job => job.url));
+  const distinct = [];
+  for (const url of links) {
+    if (existing.has(url)) continue;
+    distinct.push(url);
+    existing.add(url);
   }
+  if (!distinct.length) return { state, added: 0, reason: 'duplicate' };
+  if (distinct.length > remainingSlots(state)) return { state, added: 0, reason: 'full' };
+
+  let nextId = state.nextId;
+  const fresh = distinct.map(url => ({
+    id: 'job-' + nextId++, url, mode: selectedMode, site: siteOf(url), status: 'queued',
+    engine: '', title: '', percent: null, downloaded: null, total: null, speed: null, eta: null,
+    cookies: '', files: [], folder: '', reason: '', message: '',
+  }));
   // Newest first, so the first link of a batch sits lowest and runs first.
-  const all = fresh.reverse().concat(jobs);
+  const all = fresh.reverse().concat(state.jobs);
   while (all.length > MAX_JOBS) {
     let drop = -1;
     for (let i = all.length - 1; i >= 0; i--) {
-      if (all[i].status !== 'queued' && all[i].status !== 'running') { drop = i; break; }
+      if (!activeJob(all[i])) { drop = i; break; }
     }
     if (drop < 0) break;
     all.splice(drop, 1);
   }
-  return { jobs: all, nextId };
+  return { state: { jobs: all, nextId }, added: distinct.length, reason: '' };
+}
+
+// The existing pure helper retains its prefix contract.
+export function addJobs(state, links, mode) {
+  return planAddition(state, links.slice(0, MAX_LINKS), mode).state;
 }
 
 function update(state, id, change) {
@@ -138,8 +155,9 @@ export function stopped(state, id, cancelled) {
 }
 
 export function retry(state, id) {
-  return update(state, id, job => job.status === 'failed' || job.status === 'cancelled'
-    ? { status: 'queued', reason: '', message: '', percent: null, files: [] } : {});
+  const job = state.jobs.find(item => item.id === id);
+  if (!job || !remainingSlots(state) || (job.status !== 'failed' && job.status !== 'cancelled')) return state;
+  return update(state, id, () => ({ status: 'queued', reason: '', message: '', percent: null, files: [] }));
 }
 
 export function remove(state, id) {

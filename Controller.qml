@@ -21,15 +21,18 @@ QtObject {
     property string runningId: ''
     property bool cancelling: false
 
-    // Adds at most MAX_LINKS from `text`; returns how many were added.
+    // Returns a receipt; rejected batches keep their input and do not start a job.
     function add(text, mode) {
-        if (!allowed) return 0;
-        const links = Jobs.linksIn(text, Jobs.MAX_LINKS);
-        if (!links.length) return 0;
-        const before = state.jobs.length;
-        state = Jobs.addJobs(state, links, mode);
-        pump();
-        return Math.max(0, state.jobs.length - before);
+        if (!allowed) return { added: 0, reason: 'disabled' };
+        if (typeof text !== 'string' || text.length > Jobs.MAX_INPUT) return { added: 0, reason: 'too-large' };
+        const links = Jobs.linksIn(text, Jobs.MAX_LINKS + 1);
+        if (!links.length) return { added: 0, reason: 'empty' };
+        const result = Jobs.planAddition(state, links, mode);
+        if (result.added) {
+            state = result.state;
+            pump();
+        }
+        return { added: result.added, reason: result.reason };
     }
     function cancel(id) {
         if (id === runningId && worker.running) {
@@ -39,7 +42,14 @@ QtObject {
             state = Jobs.cancelQueued(state, id);
         }
     }
-    function retry(id) { state = Jobs.retry(state, id); pump(); }
+    function retry(id) {
+        if (!allowed) return false;
+        const next = Jobs.retry(state, id);
+        if (next === state) return false;
+        state = next;
+        pump();
+        return true;
+    }
     function remove(id) { state = Jobs.remove(state, id); }
     function clearFinished() { state = Jobs.clearFinished(state); }
 

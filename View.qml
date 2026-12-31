@@ -35,7 +35,7 @@ Item {
         const incoming = items.map(item => item && (typeof item.value === "string" ? item.value : item.uri || "")).join("\n")
         if (!Jobs.linksIn(incoming, 1).length) return false
         const next = choice === "append" && links.text.trim() ? links.text.trim() + "\n" + incoming : incoming
-        if (next.length > 65536) return false
+        if (next.length > Jobs.MAX_INPUT) return false
         links.text = next
         message = ""
         return true
@@ -44,30 +44,57 @@ Item {
     function paste() {
         clipboard.text = ""
         clipboard.paste()
-        const found = Jobs.linksIn(clipboard.text)
+        const raw = clipboard.text
         clipboard.text = ""
+        if (raw.length > Jobs.MAX_INPUT) {
+            message = t("Too much text. Paste a smaller batch.")
+            return false
+        }
+        const found = Jobs.linksIn(raw, Jobs.MAX_LINKS + 1)
         if (!found.length) {
             message = t("The clipboard has no link.")
             return false
         }
-        links.text = links.text.trim() ? links.text.trim() + "\n" + found.join("\n") : found.join("\n")
+        const next = links.text.trim() ? links.text.trim() + "\n" + found.join("\n") : found.join("\n")
+        if (next.length > Jobs.MAX_INPUT) {
+            message = t("Too much text. Paste a smaller batch.")
+            return false
+        }
+        if (Jobs.linksIn(next, Jobs.MAX_LINKS + 1).length > Jobs.MAX_LINKS) {
+            message = t("Add up to {count} links at a time.", {count: Jobs.MAX_LINKS})
+            return false
+        }
+        links.text = next
         message = ""
         return true
     }
 
     function start() {
         if (preview || !controller) return
-        if (!Jobs.linksIn(links.text, 1).length && !paste()) {
-            message = t("Paste a link first.")
+        if (links.text.length > Jobs.MAX_INPUT) {
+            message = t("Too much text. Paste a smaller batch.")
             return
         }
-        const added = controller.add(links.text, mode)
-        if (added > 0) {
+        if (!Jobs.linksIn(links.text, 1).length && !paste()) return
+        const result = controller.add(links.text, mode)
+        if (result.added > 0) {
             links.text = ""
             message = ""
+        } else if (result.reason === "full") {
+            message = t("Download queue is full. Try again when jobs finish.")
+        } else if (result.reason === "too-many") {
+            message = t("Add up to {count} links at a time.", {count: Jobs.MAX_LINKS})
+        } else if (result.reason === "too-large") {
+            message = t("Too much text. Paste a smaller batch.")
         } else {
             message = services.safeMode ? t("Downloads are off in safe mode.") : t("These links are already downloading.")
         }
+    }
+
+    function retryJob(id) {
+        if (preview || !controller) return
+        if (controller.retry(id)) message = ""
+        else message = services.safeMode ? t("Downloads are off in safe mode.") : t("Download queue is full. Try again when jobs finish.")
     }
 
     function openFolder() {
@@ -195,7 +222,7 @@ Item {
                     onActivated: {
                         if (done && modelData.files.length === 1) Qt.openUrlExternally(root.fileUrl(modelData.files[0]))
                         else if (done && modelData.folder) Qt.openUrlExternally(root.fileUrl(modelData.folder))
-                        else if (failed && root.controller) root.controller.retry(modelData.id)
+                        else if (failed && root.controller) root.retryJob(modelData.id)
                     }
 
                     PentadProgressRing {
@@ -222,7 +249,7 @@ Item {
                         variant: "quiet"
                         iconSource: root.icon("restart")
                         accessibleName: root.t("Try again")
-                        onClicked: if (root.controller) root.controller.retry(row.modelData.id)
+                        onClicked: root.retryJob(row.modelData.id)
                         PentadToolTip { visible: parent.hovered; text: parent.accessibleName }
                     }
                     PentadButton {
