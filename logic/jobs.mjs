@@ -10,14 +10,21 @@ export const initialState = Object.freeze({ jobs: [], nextId: 1 });
 const LINK = /https?:\/\/[^\s<>"'`]+/gi;
 const TRAILING = /[.,;:!?)\]}>]+$/;
 
-// The web links in some text, in order, each once.
-export function linksIn(text) {
+// The web links in some text, in order, each once. Consumers can ask for a prefix.
+export function linksIn(text, limit) {
   const found = [];
+  if (limit !== undefined && limit <= 0) return found;
   const source = typeof text === 'string' ? text : '';
-  const matches = source.match(LINK) || [];
-  for (let i = 0; i < matches.length; i++) {
-    const link = matches[i].replace(TRAILING, '');
-    if (/^https?:\/\/[^/\s]+/i.test(link) && found.indexOf(link) < 0) found.push(link);
+  const pattern = new RegExp(LINK); // own lastIndex, including if this scan stops early
+  const seen = Object.create(null); // string keys only, no inherited properties
+  let match;
+  while ((match = pattern.exec(source)) !== null) {
+    const link = match[0].replace(TRAILING, '');
+    if (!seen[link] && /^https?:\/\/[^/\s]+/i.test(link)) {
+      found.push(link);
+      seen[link] = true;
+      if (limit !== undefined && found.length >= limit) break;
+    }
   }
   return found;
 }

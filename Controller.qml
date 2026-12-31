@@ -21,10 +21,11 @@ QtObject {
     property string runningId: ''
     property bool cancelling: false
 
-    // Adds every link found in `text`; returns how many were added.
+    // Adds at most MAX_LINKS from `text`; returns how many were added.
     function add(text, mode) {
-        const links = Jobs.linksIn(text);
-        if (!links.length || !allowed) return 0;
+        if (!allowed) return 0;
+        const links = Jobs.linksIn(text, Jobs.MAX_LINKS);
+        if (!links.length) return 0;
         const before = state.jobs.length;
         state = Jobs.addJobs(state, links, mode);
         pump();
