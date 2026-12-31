@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import * as Jobs from '../logic/jobs.mjs';
 
 const t = (source, args) => source.replace(/\{(\w+)\}/g, (_, key) => String(args && args[key]));
@@ -125,4 +126,108 @@ test('sizes and times', () => {
   assert.equal(Jobs.formatBytes(123456789), '123 MB');
   assert.equal(Jobs.formatBytes(null), '');
   assert.equal(Jobs.formatEta(3725), '1:02:05');
+});
+
+test('queue capacity refusal is atomic and never evicts active work', () => {
+  let state = Jobs.initialState;
+  for (let i=0;i<Jobs.MAX_JOBS-1;i++)
+    state=Jobs.addJobs(state,[`https://a.com/${i}`],"auto");
+  const original=state;
+  const rejected=Jobs.planAddition(state,["https://a.com/new","https://a.com/extra"],"auto");
+  assert.equal(rejected.reason,"full");
+  assert.equal(rejected.state,original);
+  assert.equal(rejected.added,0);
+  assert.equal(Jobs.remainingSlots(state),1);
+  const accepted=Jobs.planAddition(state,["https://a.com/0","https://a.com/new"],"auto");
+  assert.equal(accepted.added,1);
+  assert.equal(accepted.state.jobs.length,Jobs.MAX_JOBS);
+  assert.equal(accepted.state.nextId,original.nextId+1);
+  assert.equal(Jobs.nextJob(accepted.state).url,"https://a.com/0");
+  assert.equal(Jobs.planAddition(accepted.state,["https://a.com/extra"],"auto").reason,"full");
+  assert.equal(Jobs.planAddition(accepted.state,["https://a.com/new"],"auto").reason,"duplicate");
+});
+
+test('admission receipt counts jobs even when finished history is evicted', () => {
+  let state=Jobs.initialState;
+  for(let i=0;i<Jobs.MAX_JOBS;i++){
+    state=Jobs.addJobs(state,[`https://a.com/${i}`],"auto");
+    const id=state.jobs[0].id;
+    state=Jobs.reduce(Jobs.start(state,id),id,{event:"done",files:[`/x/${i}`]});
+  }
+  const plan=Jobs.planAddition(state,["https://a.com/new","https://a.com/new"],"auto");
+  assert.equal(plan.added,1);
+  assert.equal(plan.state.jobs.length,Jobs.MAX_JOBS);
+  assert.equal(plan.state.nextId,state.nextId+1);
+  assert.equal(plan.state.jobs.at(-1).url,"https://a.com/1");
+  const tooMany=Jobs.planAddition(plan.state,Array.from({length:Jobs.MAX_LINKS+1},(_,i)=>`https://b.com/${i}`),"auto");
+  assert.equal(tooMany.reason,"too-many");
+  assert.equal(tooMany.state,plan.state);
+});
+
+test('retry cannot exceed active capacity, but a freed slot accepts it', () => {
+  let state=Jobs.addJobs(Jobs.initialState,["https://failed.invalid/a"],"auto");
+  const failed=state.jobs[0].id;
+  state=Jobs.reduce(Jobs.start(state,failed),failed,{event:"error",reason:"failed"});
+  // Legacy state can have more active work than the normal cap.
+  const active=Array.from({length:Jobs.MAX_JOBS},(_,i)=>({id:"old-"+i,status:"queued"}));
+  state={...state,jobs:active.concat(state.jobs)};
+  assert.equal(Jobs.retry(state,failed),state);
+  const freed=Jobs.cancelQueued(state,"old-0");
+  const retried=Jobs.retry(freed,failed);
+  assert.equal(retried.jobs.find(job=>job.id===failed).status,"queued");
+  assert.equal(Jobs.remainingSlots(retried),0);
+});
+
+test('widget catalog covers queue admission messages and preserves placeholders', () => {
+  const catalog=JSON.parse(readFileSync(new URL('../catalogs/uk.json', import.meta.url), 'utf8'));
+  assert.equal(catalog.plural,'east-slavic');
+  const keys=['Download queue is full. Try again when jobs finish.', 'Add up to {count} links at a time.',
+    'Too much text. Paste a smaller batch.', '{count} downloading', '{count} file'];
+  for(const key of keys) {
+    const value=catalog.messages[key];
+    assert.ok(value,key);
+    const translations=typeof value==='string'?[value]:Object.values(value);
+    for(const text of translations)
+      assert.deepEqual(text.match(/\{\w+\}/g)||[],key.match(/\{\w+\}/g)||[],key);
+  }
+  for(const key of ['{count} downloading','{count} file'])
+    for(const form of ['one','few','many','other'])assert.ok(catalog.messages[key][form],key+form);
+});
+
+test('identical helper events preserve immutable state and other job identities', () => {
+  const initial = Jobs.addJobs(Jobs.initialState, ['https://fixture.invalid/a', 'https://fixture.invalid/b'], 'auto');
+  const id = initial.jobs[1].id;
+  const running = Jobs.start(initial, id);
+  const event = { event: 'progress', percent: 45, total: 1024, downloaded: 460, speed: 80, eta: 7 };
+  const progressed = Jobs.reduce(running, id, event);
+  assert.notEqual(progressed, running);
+  assert.equal(progressed.jobs[0], running.jobs[0]);
+  assert.equal(progressed.jobs[1].percent, 45);
+  assert.equal(running.jobs[1].percent, null);
+  assert.equal(Jobs.reduce(progressed, id, event), progressed);
+  assert.equal(Jobs.reduce(progressed, 'missing', event), progressed);
+  const newSpeed = Jobs.reduce(progressed, id, { ...event, speed: 81 });
+  assert.notEqual(newSpeed, progressed);
+  assert.equal(newSpeed.jobs[1].speed, 81);
+  assert.equal(newSpeed.jobs[0], progressed.jobs[0]);
+  const filed = Jobs.reduce(newSpeed, id, { event: 'file', path: '/synthetic/a' });
+  assert.equal(Jobs.reduce(filed, id, { event: 'file', path: '/synthetic/a' }), filed);
+  const done = Jobs.reduce(filed, id, { event: 'done' });
+  assert.equal(done.jobs[1].status, 'done');
+  assert.equal(Jobs.stopped(done, id, false), done);
+});
+
+test('queue model IDs change only on structural changes and retain order', () => {
+  const initial = Jobs.addJobs(Jobs.initialState, ['https://fixture.invalid/a', 'https://fixture.invalid/b'], 'auto');
+  const keys = Jobs.rowIds([], initial.jobs);
+  assert.deepEqual(keys, initial.jobs.map(job => job.id));
+  const running = Jobs.start(initial, keys[1]);
+  const progressed = Jobs.reduce(running, keys[1], { event: 'progress', percent: 50 });
+  assert.equal(Jobs.rowIds(keys, progressed.jobs), keys);
+  assert.equal(Jobs.rowIds(keys, Jobs.cancelQueued(progressed, keys[0]).jobs), keys);
+  const added = Jobs.addJobs(progressed, ['https://fixture.invalid/c'], 'auto');
+  assert.deepEqual(Jobs.rowIds(keys, added.jobs), [added.jobs[0].id, ...keys]);
+  const removed = Jobs.remove(progressed, keys[0]);
+  assert.deepEqual(Jobs.rowIds(keys, removed.jobs), [keys[1]]);
+  assert.deepEqual(Jobs.rowIds(keys, progressed.jobs.slice().reverse()), keys.slice().reverse());
 });
