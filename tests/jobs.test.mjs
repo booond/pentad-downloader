@@ -193,3 +193,41 @@ test('widget catalog covers queue admission messages and preserves placeholders'
   for(const key of ['{count} downloading','{count} file'])
     for(const form of ['one','few','many','other'])assert.ok(catalog.messages[key][form],key+form);
 });
+
+test('identical helper events preserve immutable state and other job identities', () => {
+  const initial = Jobs.addJobs(Jobs.initialState, ['https://fixture.invalid/a', 'https://fixture.invalid/b'], 'auto');
+  const id = initial.jobs[1].id;
+  const running = Jobs.start(initial, id);
+  const event = { event: 'progress', percent: 45, total: 1024, downloaded: 460, speed: 80, eta: 7 };
+  const progressed = Jobs.reduce(running, id, event);
+  assert.notEqual(progressed, running);
+  assert.equal(progressed.jobs[0], running.jobs[0]);
+  assert.equal(progressed.jobs[1].percent, 45);
+  assert.equal(running.jobs[1].percent, null);
+  assert.equal(Jobs.reduce(progressed, id, event), progressed);
+  assert.equal(Jobs.reduce(progressed, 'missing', event), progressed);
+  const newSpeed = Jobs.reduce(progressed, id, { ...event, speed: 81 });
+  assert.notEqual(newSpeed, progressed);
+  assert.equal(newSpeed.jobs[1].speed, 81);
+  assert.equal(newSpeed.jobs[0], progressed.jobs[0]);
+  const filed = Jobs.reduce(newSpeed, id, { event: 'file', path: '/synthetic/a' });
+  assert.equal(Jobs.reduce(filed, id, { event: 'file', path: '/synthetic/a' }), filed);
+  const done = Jobs.reduce(filed, id, { event: 'done' });
+  assert.equal(done.jobs[1].status, 'done');
+  assert.equal(Jobs.stopped(done, id, false), done);
+});
+
+test('queue model IDs change only on structural changes and retain order', () => {
+  const initial = Jobs.addJobs(Jobs.initialState, ['https://fixture.invalid/a', 'https://fixture.invalid/b'], 'auto');
+  const keys = Jobs.rowIds([], initial.jobs);
+  assert.deepEqual(keys, initial.jobs.map(job => job.id));
+  const running = Jobs.start(initial, keys[1]);
+  const progressed = Jobs.reduce(running, keys[1], { event: 'progress', percent: 50 });
+  assert.equal(Jobs.rowIds(keys, progressed.jobs), keys);
+  assert.equal(Jobs.rowIds(keys, Jobs.cancelQueued(progressed, keys[0]).jobs), keys);
+  const added = Jobs.addJobs(progressed, ['https://fixture.invalid/c'], 'auto');
+  assert.deepEqual(Jobs.rowIds(keys, added.jobs), [added.jobs[0].id, ...keys]);
+  const removed = Jobs.remove(progressed, keys[0]);
+  assert.deepEqual(Jobs.rowIds(keys, removed.jobs), [keys[1]]);
+  assert.deepEqual(Jobs.rowIds(keys, progressed.jobs.slice().reverse()), keys.slice().reverse());
+});

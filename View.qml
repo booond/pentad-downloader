@@ -22,6 +22,13 @@ Item {
     property string message: ""
     readonly property bool preview: services.preview || (!!context && context.preview === true)
     readonly property var jobs: controller ? controller.state.jobs : []
+    property var jobIds: []
+    function syncJobIds() {
+        const next = Jobs.rowIds(jobIds, jobs)
+        if (next !== jobIds) jobIds = next
+    }
+    onJobsChanged: syncJobIds()
+    Component.onCompleted: syncJobIds()
     readonly property var summary: controller ? controller.summary : ({ active: 0, percent: null, finished: false })
 
     function t(source, args) { return services.text(source, args) }
@@ -202,16 +209,22 @@ Item {
             }
 
             Repeater {
-                model: root.jobs
+                model: root.jobIds
                 delegate: PentadListRow {
                     id: row
-                    required property var modelData
-                    readonly property var shown: Jobs.describe(modelData, (source, args) => root.services.text(source, args),
-                        (count, one, other, args) => root.services.plural(count, one, other, args))
-                    readonly property bool running: modelData.status === "running"
-                    readonly property bool waiting: modelData.status === "queued"
-                    readonly property bool done: modelData.status === "done"
-                    readonly property bool failed: modelData.status === "failed" || modelData.status === "cancelled"
+                    required property string modelData
+                    required property int index
+                    // A removed delegate can outlive a structural model change by a frame.
+                    // Never bind it to a different job just because its index was reused.
+                    readonly property var job: root.jobs[index] && root.jobs[index].id === modelData
+                        ? root.jobs[index] : root.jobs.find(item => item.id === modelData) || null
+                    readonly property var shown: job ? Jobs.describe(job, (source, args) => root.services.text(source, args),
+                        (count, one, other, args) => root.services.plural(count, one, other, args)) : ({ title: "", subtitle: "", icon: "", tone: "muted" })
+                    readonly property bool running: !!job && job.status === "running"
+                    readonly property bool waiting: !!job && job.status === "queued"
+                    readonly property bool done: !!job && job.status === "done"
+                    readonly property bool failed: !!job && (job.status === "failed" || job.status === "cancelled")
+                    visible: !!job
                     width: parent.width
                     leftPadding: 0
                     rightPadding: 0
@@ -220,26 +233,26 @@ Item {
                     title: shown.title
                     subtitle: shown.subtitle
                     onActivated: {
-                        if (done && modelData.files.length === 1) Qt.openUrlExternally(root.fileUrl(modelData.files[0]))
-                        else if (done && modelData.folder) Qt.openUrlExternally(root.fileUrl(modelData.folder))
-                        else if (failed && root.controller) root.retryJob(modelData.id)
+                        if (done && job.files.length === 1) Qt.openUrlExternally(root.fileUrl(job.files[0]))
+                        else if (done && job.folder) Qt.openUrlExternally(root.fileUrl(job.folder))
+                        else if (failed && root.controller) root.retryJob(modelData)
                     }
 
                     PentadProgressRing {
                         visible: row.running
                         width: Metrics.statusIcon
                         height: Metrics.statusIcon
-                        progress: row.modelData.percent === null ? -1 : row.modelData.percent / 100
+                        progress: !row.job || row.job.percent === null ? -1 : row.job.percent / 100
                         shine: true
                     }
                     PentadButton {
-                        visible: row.done && !!row.modelData.folder
+                        visible: row.done && !!row.job.folder
                         width: Metrics.controlSmall
                         controlHeight: Metrics.controlSmall
                         variant: "quiet"
                         iconSource: root.icon("folder-open")
                         accessibleName: root.t("Show in folder")
-                        onClicked: Qt.openUrlExternally(root.fileUrl(row.modelData.folder))
+                        onClicked: if (row.done && row.job.folder) Qt.openUrlExternally(root.fileUrl(row.job.folder))
                         PentadToolTip { visible: parent.hovered; text: parent.accessibleName }
                     }
                     PentadButton {
@@ -249,7 +262,7 @@ Item {
                         variant: "quiet"
                         iconSource: root.icon("restart")
                         accessibleName: root.t("Try again")
-                        onClicked: root.retryJob(row.modelData.id)
+                        onClicked: if (row.failed) root.retryJob(row.modelData)
                         PentadToolTip { visible: parent.hovered; text: parent.accessibleName }
                     }
                     PentadButton {
@@ -259,9 +272,9 @@ Item {
                         iconSource: root.icon("close")
                         accessibleName: row.running || row.waiting ? root.t("Stop") : root.t("Remove from the list")
                         onClicked: {
-                            if (!root.controller) return
-                            if (row.running || row.waiting) root.controller.cancel(row.modelData.id)
-                            else root.controller.remove(row.modelData.id)
+                            if (!root.controller || !row.job) return
+                            if (row.running || row.waiting) root.controller.cancel(row.modelData)
+                            else root.controller.remove(row.modelData)
                         }
                         PentadToolTip { visible: parent.hovered; text: parent.accessibleName }
                     }

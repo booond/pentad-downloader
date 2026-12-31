@@ -70,7 +70,11 @@ QtObject {
             onRead: function (line) {
                 let event = null;
                 try { event = JSON.parse(String(line)); } catch (error) { return; }
-                if (root.runningId) root.state = Jobs.reduce(root.state, root.runningId, event);
+                if (root.runningId) {
+                    const before = root.state;
+                    const next = Jobs.reduce(before, root.runningId, event);
+                    if (next !== before) root.state = next;
+                }
             }
         }
         onExited: function (exitCode, exitStatus) {

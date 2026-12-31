@@ -91,11 +91,22 @@ export function addJobs(state, links, mode) {
   return planAddition(state, links.slice(0, MAX_LINKS), mode).state;
 }
 
+// Keep the immutable state and unchanged row references on duplicate events.
 function update(state, id, change) {
-  return {
-    nextId: state.nextId,
-    jobs: state.jobs.map(job => job.id === id ? Object.assign({}, job, change(job)) : job),
-  };
+  const index = state.jobs.findIndex(job => job.id === id);
+  if (index < 0) return state;
+  const job = state.jobs[index];
+  const patch = change(job);
+  if (Object.keys(patch).every(key => Object.is(job[key], patch[key]))) return state;
+  const jobs = state.jobs.slice();
+  jobs[index] = Object.assign({}, job, patch);
+  return { nextId: state.nextId, jobs };
+}
+
+// Repeater receives only stable job IDs, not a fresh array on each progress event.
+export function rowIds(previous, jobs) {
+  if (previous.length === jobs.length && previous.every((id, i) => id === jobs[i].id)) return previous;
+  return jobs.map(job => job.id);
 }
 
 // The oldest queued job, the one to start next; null when none waits or one is running.
